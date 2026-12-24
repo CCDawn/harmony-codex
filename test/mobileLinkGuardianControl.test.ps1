@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference='Stop'
+$ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $root=Join-Path ([IO.Path]::GetTempPath()) ('mobile-link-guardian-control-test-'+[guid]::NewGuid().ToString('N'))
@@ -7,7 +7,7 @@ $checks=0
 function Assert([bool]$Condition,[string]$Message){if(-not $Condition){throw $Message};$script:checks++}
 try {
   foreach($dir in @('tools\windows','tools\harmony','scripts','src','logs\state','HarmonyCodexRemote\entry\src\main\ets\config')){New-Item -ItemType Directory -Force (Join-Path $root $dir)|Out-Null}
-  foreach($file in @('mobile-link-control.ps1','mobile-link-lifecycle.ps1','mobile-link-guardian.ps1','mobile-voice-tunnel.ps1')){Copy-Item (Join-Path $repo ('tools\windows\'+$file)) (Join-Path $root ('tools\windows\'+$file))}
+  foreach($file in @('mobile-link-control.ps1','mobile-link-operation.ps1','mobile-link-lifecycle.ps1','mobile-link-guardian.ps1','mobile-voice-tunnel.ps1')){Copy-Item (Join-Path $repo ('tools\windows\'+$file)) (Join-Path $root ('tools\windows\'+$file))}
   @'
 export const DEFAULT_BRIDGE_TOKEN: string = 'mock-only';
 export const DEFAULT_BRIDGE_URL: string = 'http://example.invalid';
@@ -53,16 +53,11 @@ exit 1
   @{version=1;enabled=$false;allowForceRestart=$true}|ConvertTo-Json|Set-Content (Join-Path $root 'logs\state\mobile-link-guardian-config.json') -Encoding utf8
   $result=(& $hostPath -NoProfile -File (Join-Path $root 'tools\windows\mobile-link-control.ps1') -Action Repair -RestartDesktop -GuardianRepair -ScheduledRepairWorker -BridgePort $port) | ConvertFrom-Json
   Assert ($result.skipped) 'Disable must cancel scheduled strong recovery'
-  # Exercise Enable/Ensure with scheduler APIs mocked inside this PowerShell;
-  # no real task registration or startup occurs in acceptance tests.
-  function Get-ScheduledTask {param($TaskName,$ErrorAction) $null}
-  function New-ScheduledTaskAction {param($Execute,$Argument,$WorkingDirectory) $global:guardianFixtureTaskArgs=$Argument;@{Execute=$Execute}}
-  function New-ScheduledTaskPrincipal {param($UserId,$LogonType,$RunLevel) @{}}
-  function New-ScheduledTaskSettingsSet {param($ExecutionTimeLimit,$MultipleInstances,[switch]$AllowStartIfOnBatteries,[switch]$DontStopIfGoingOnBatteries,$RestartCount,$RestartInterval) @{}}
-  function New-ScheduledTaskTrigger {param([switch]$AtLogOn,$User) @{}}
-  function Register-ScheduledTask {param($TaskName,$Action,$Principal,$Settings,$Trigger,[switch]$Force) $global:guardianFixtureRegistered=$true}
-  function Start-ScheduledTask {param($TaskName) $global:guardianFixtureTaskStarted=$true}
-  $global:guardianFixtureRegistered=$false;$global:guardianFixtureTaskStarted=$false;$global:guardianFixtureTaskArgs=''
+  # Mock detached guardian launch only in the fixture's controller.
+  $guardianPath=Join-Path $root 'tools\windows\mobile-link-guardian.ps1'
+  $mockLaunch='function Start-MobileLinkDetached {param($HostPath,$ScriptPath,$Arguments,$LogPath,$WorkingDirectory) Add-Content -LiteralPath (Join-Path $PSScriptRoot "..\..\guardian-launch.txt") ($ScriptPath+" "+($Arguments -join " "));$global:guardianFixtureTaskArgs=$ScriptPath+" "+($Arguments -join " ");$global:guardianFixtureTaskStarted=$true;[IO.MemoryStream]::new()}'
+  [IO.File]::WriteAllText($guardianPath,([IO.File]::ReadAllText($guardianPath).Replace('function Ensure-GuardianWorker',($mockLaunch+[Environment]::NewLine+'function Ensure-GuardianWorker'))))
+  $global:guardianFixtureTaskStarted=$false;$global:guardianFixtureTaskArgs=''
   # An already running script keeps its old in-memory functions even after its
   # file is replaced. Enable must replace that monitor, preserving the service.
   $watchPath=Join-Path $root 'tools\harmony\watch-local-bridge.ps1'
@@ -90,8 +85,9 @@ while($true){$gate=Enter-MobileLinkCycle $root;if($gate){Exit-MobileLinkCycle $g
   $enabled=(& (Join-Path $root 'tools\windows\mobile-link-guardian.ps1') -Action Enable)|ConvertFrom-Json
   $enableTimer.Stop()
   Assert ($enableTimer.Elapsed.TotalSeconds -lt 25) 'Enable handoff must fit the existing bounded CLI/API operation'
-  Assert ($enabled.guardian.enabled -and $global:guardianFixtureRegistered -and $global:guardianFixtureTaskStarted) ('Enable must persist and ensure independent worker: '+($enabled|ConvertTo-Json -Compress)+' registered='+$global:guardianFixtureRegistered+' started='+$global:guardianFixtureTaskStarted)
-  Assert ($global:guardianFixtureTaskArgs -match '--headless .* -Action Run' -and $global:guardianFixtureTaskArgs.Contains($root)) 'Worker must use independent headless scheduler entrypoint with its own checkout'
+  Assert ($enabled.guardian.enabled -and $global:guardianFixtureTaskStarted) ('Enable must persist and ensure independent worker: '+($enabled|ConvertTo-Json -Compress)+' started='+$global:guardianFixtureTaskStarted)
+  Assert ($global:guardianFixtureTaskArgs -match 'mobile-link-guardian.ps1 -Action Run' -and $global:guardianFixtureTaskArgs.Contains($root)) 'Worker must use independent detached process entrypoint with its own checkout'
+  Assert (Test-Path -LiteralPath (Join-Path $root 'logs\startup')) 'Guardian launch must create its startup log directory'
   $config=Get-Content -Raw (Join-Path $root 'logs\state\mobile-link-guardian-config.json')|ConvertFrom-Json
   Assert ($config.allowForceRestart -eq $true) 'Enable must retain the explicitly authorized strong restart policy'
   Assert ($oldWatcher.HasExited) 'Enable must stop the old in-memory watcher'
@@ -101,6 +97,20 @@ while($true){$gate=Enter-MobileLinkCycle $root;if($gate){Exit-MobileLinkCycle $g
   Assert ((Get-Content (Join-Path $root 'watch-loaded.txt') -Raw) -eq 'new') 'Enable must launch the updated watcher code'
   Assert (@(Get-NetTCPConnection -LocalPort $port -State Listen)[0].OwningProcess -eq $bridgeOwner) 'Watcher handoff must preserve the actual bridge process'
   Assert ((Invoke-RestMethod "http://127.0.0.1:$port/health" -TimeoutSec 2).ok) 'Mobile bridge must remain healthy after watcher handoff'
+  # A live worker singleton must suppress a duplicate detached launch.
+  $launchMarker=Join-Path $root 'guardian-launch.txt'
+  Assert (Test-Path -LiteralPath $launchMarker) 'Enable must launch the detached worker through its marker'
+  Remove-Item -LiteralPath $launchMarker -Force
+  $global:guardianFixtureTaskStarted=$false
+  $worker=New-MobileLinkMutex ($root+'\guardian-worker');$null=$worker.WaitOne(0)
+  try { $null=& $hostPath -NoProfile -File (Join-Path $root 'tools\windows\mobile-link-guardian.ps1') -Action Ensure; Assert ($LASTEXITCODE -eq 0) 'Ensure with an existing worker must succeed' } finally { $worker.ReleaseMutex();$worker.Dispose() }
+  Assert (-not (Test-Path -LiteralPath $launchMarker)) 'A live guardian worker must suppress duplicate detached launch'
+  # A manual stop must suppress worker launch until the link is running again.
+  Set-MobileLinkDesiredState -Repo $root -State stopped
+  $global:guardianFixtureTaskStarted=$false
+  $null=& $hostPath -NoProfile -File (Join-Path $root 'tools\windows\mobile-link-guardian.ps1') -Action Ensure; Assert ($LASTEXITCODE -eq 0) 'Paused Ensure must succeed'
+  Assert (-not (Test-Path -LiteralPath $launchMarker)) 'Paused link must not launch the guardian worker'
+  Set-MobileLinkDesiredState -Repo $root -State running
   $disabled=(& (Join-Path $root 'tools\windows\mobile-link-guardian.ps1') -Action Disable)|ConvertFrom-Json
   Assert (-not $disabled.guardian.enabled) 'Disable must persist across CLI invocations'
   # Force handoff failure before scheduler code, proving Enable cannot leave a
@@ -112,7 +122,7 @@ param($Action,$BridgePort)
   $global:guardianFixtureTaskStarted=$false
   $failed=(& (Join-Path $root 'tools\windows\mobile-link-guardian.ps1') -Action Enable)|ConvertFrom-Json
   Assert (-not $failed.guardian.enabled -and -not $global:guardianFixtureTaskStarted) 'Failed handoff must remain disabled and never start the worker'
-  Write-Output ('PASS: '+$checks+' isolated guardian controller and scheduler checks')
+  Write-Output ('PASS: '+$checks+' isolated guardian controller checks')
 } finally {
   . (Join-Path $repo 'tools\windows\mobile-link-lifecycle.ps1')
   Stop-MobileLinkOwnedProcesses -Repo $root | Out-Null

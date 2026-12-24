@@ -111,21 +111,18 @@ function Ensure-GuardianWorker {
   try {
     try { $owns=$gate.WaitOne(1000) } catch [Threading.AbandonedMutexException] { $owns=$true }
     if(-not $owns){return}
-    $sha=[Security.Cryptography.SHA256]::Create()
-    try { $hash=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($repo.ToLowerInvariant()))).Replace('-','').Substring(0,12) } finally { $sha.Dispose() }
-    $name='CodexHarmonyGuardian-'+$hash
-    $existing=Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-    if ($existing -and [string]$existing.State -eq 'Running') { return }
-    $pwsh=(Get-Command pwsh.exe -ErrorAction Stop).Source
-    $arguments='--headless "'+$pwsh+'" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+$PSCommandPath+'" -Action Run -BridgePort '+$BridgePort
-    $taskAction=New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR 'System32\conhost.exe') -Argument $arguments -WorkingDirectory $repo
-    $principal=New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
-    $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([timespan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
-    # Login restores an enabled guardian after reboot. Disabled workers exit
-    # without starting services; no service/desktop startup is coupled here.
-    $trigger=New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
-    Register-ScheduledTask -TaskName $name -Action $taskAction -Principal $principal -Settings $settings -Trigger $trigger -Force | Out-Null
-    Start-ScheduledTask -TaskName $name
+    # Respect a disable or manual stop issued while waiting for the launch gate.
+    if ((Value (Get-GuardianConfig) 'enabled' $false) -ne $true -or (Test-MobileLinkPaused $repo)) { return }
+    $worker=New-MobileLinkMutex ($repo+'\guardian-worker')
+    try {
+      try { $free=$worker.WaitOne(0) } catch [Threading.AbandonedMutexException] { $free=$true }
+      if (-not $free) { return }
+      $worker.ReleaseMutex()
+    } finally { $worker.Dispose() }
+    $logs=Join-Path $repo 'logs\startup'
+    New-Item -ItemType Directory -Force -Path $logs | Out-Null
+    $child=Start-MobileLinkDetached -HostPath (Get-Command pwsh.exe -ErrorAction Stop).Source -ScriptPath (Join-Path $PSScriptRoot 'mobile-link-guardian.ps1') -Arguments @('-Action','Run','-BridgePort',"$BridgePort") -LogPath (Join-Path $logs 'guardian-worker.log') -WorkingDirectory $repo
+    $child.Dispose()
   } finally { if($owns){$gate.ReleaseMutex()};$gate.Dispose() }
 }
 function Ensure-GuardianWatchers {
@@ -212,7 +209,7 @@ try {
   # A launcher failure is distinct from a diagnostic failure. Persist only a
   # fixed public message, never native exception text or command arguments.
   $status=Get-GuardianStatus
-  if ($status.enabled) {$status.phase='needs_attention';$status.summary='自动守护后台未启动，请检查 Windows 计划任务后重试'}
+  if ($status.enabled) {$status.phase='needs_attention';$status.summary='自动守护后台未启动，请检查守护进程日志后重试'}
   try { Write-GuardianJson $statusPath $status } catch { }
   @{guardian=$status} | ConvertTo-Json -Depth 10 -Compress
   exit 1

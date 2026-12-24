@@ -202,7 +202,12 @@ test('guardian API sends phone heartbeat on GET and only enabled on PUT', async 
 test('UI preserves manual maintenance actions and exposes force restart policy without another approval', () => {
   for (const action of ['soft_repair', 'hard_restart', 'desktop_monitor', 'outbox']) assert.match(settings, new RegExp(`this.Action\\('${action}'`));
   assert.match(settings, /必要时会强制重启 Codex，可能中断任务和通话/);
-  assert.match(tray, /必要时会强制重启 Codex，可能中断任务和通话/);
+  const form = fs.readFileSync('scripts/windows-launcher/LinkStatusForm.cs', 'utf8');
+  const presentation = fs.readFileSync('scripts/windows-launcher/LinkStatusPresentation.cs', 'utf8');
+  assert.match(form, /允许自动重启 Codex/);
+  assert.match(form, /policy\.Text = .*LinkStatusPresentation\.GuardianPolicy\(guardian\)/);
+  assert.match(tray, /LinkStatusPresentation\.GuardianPolicy\(guardian\)/);
+  assert.match(presentation, /重启可能中断正在进行的任务或通话/);
   assert.match(tray, /ExecuteGuardian\("Ensure", false\)/);
   assert.match(tray, /Task.Run\(delegate[\s\S]*mobile-link-guardian.ps1/);
 });

@@ -23,7 +23,7 @@ test('startup stack preserves bridge token for desktop live recovery paths', () 
   const text = readScript('scripts/start-codex-mobile-stack.ps1');
 
   assert.match(text, /\[string\]\$BridgeToken = \$env:CODEX_BRIDGE_TOKEN/);
-  assert.match(text, /\$env:CODEX_BRIDGE_TOKEN='\$BridgeToken'/);
+  assert.match(text, /^\s*\$env:CODEX_BRIDGE_TOKEN="\$BridgeToken"\s*$/m);
   assert.match(text, /recover-codex-desktop-live-soft\.ps1/);
   assert.match(text, /restart-codex-desktop-live\.ps1/);
   assert.match(text, /Add-OptionalStringArgument -Arguments \$args -Name '-BridgeToken' -Value \$BridgeToken/);
@@ -108,8 +108,13 @@ test('both local bridge launchers inject voice env guarded by the voice server f
     assert.match(text, /Test-Path -LiteralPath \$voiceServerPath/);
     assert.match(text, /CODEX_BRIDGE_VOICE_ENABLED/);
     assert.match(text, /CODEX_BRIDGE_VOICE_COMMAND/);
-    assert.match(text, /CODEX_BRIDGE_VOICE_ENABLED='\$VoiceEnabledText'/);
-    assert.match(text, /CODEX_BRIDGE_VOICE_COMMAND='\$VoiceCommand'/);
+    if (filePath === 'scripts/start-codex-mobile-stack.ps1') {
+      assert.match(text, /^\s*\$env:CODEX_BRIDGE_VOICE_ENABLED="\$VoiceEnabledText"\s*$/m);
+      assert.match(text, /^\s*\$env:CODEX_BRIDGE_VOICE_COMMAND="\$VoiceCommand"\s*$/m);
+    } else {
+      assert.match(text, /^\s*`\$env:CODEX_BRIDGE_VOICE_ENABLED='\$VoiceEnabledText'\s*$/m);
+      assert.match(text, /^\s*`\$env:CODEX_BRIDGE_VOICE_COMMAND='\$VoiceCommand'\s*$/m);
+    }
   }
 });
 
@@ -308,7 +313,7 @@ test('startup stack defaults to the desktop-owned runtime and keeps independent 
   assert.match(stackText, /\[string\]\$RuntimeMode = \$env:CODEX_BRIDGE_RUNTIME_MODE/);
   assert.match(stackText, /\$RuntimeMode = 'desktop'/);
   assert.match(stackText, /'desktop', 'desktop-primary', 'app-server-shadow', 'app-server-new-only', 'app-server-canary', 'app-server-primary'/);
-  assert.match(stackText, /CODEX_BRIDGE_RUNTIME_MODE='\$RuntimeMode'/);
+  assert.match(stackText, /^\s*\$env:CODEX_BRIDGE_RUNTIME_MODE="\$RuntimeMode"\s*$/m);
   assert.match(stackText, /Bridge 运行模式未生效: expected=\$RuntimeMode; actual=\$actualMode/);
   assert.match(stackText, /function Set-AppServerRuntimeStartupStatus/);
   assert.match(stackText, /桌面内嵌 App Server 为唯一所有者；独立 App Server 已禁用/);

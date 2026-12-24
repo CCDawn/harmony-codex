@@ -79,14 +79,20 @@ test('public gateway outage is repairable only when local business reads pass',a
 test('idle disabled voice is unverified and no voice handshake or call is attempted',async()=>{
   let probes=0;const result=await inspectGuardianExtras({baseUrl,localReady:true,
     fetchImpl:mockFetch(),probeVoice:async()=>{probes++;}});
-  assert.equal(probes,0);assert.equal(result.checks[0].state,'unverified');assert.deepEqual(result.faults,[]);
+  assert.equal(probes, 0);
+  const voice = result.checks.find(check => check.id === 'voice_transport');
+  assert.equal(voice.state, 'unverified');
+  assert.match(voice.message, /未启用/);
+  assert.deepEqual(result.faults, []);
 });
 
 test('voice transport probe is explicitly distinct from an actual call',async()=>{
   const result=await inspectGuardianExtras({baseUrl,localReady:true,
     fetchImpl:mockFetch({'/voice/status':{voice:{enabled:true,pid:null}}}),
     probeVoice:async()=>({ok:true,status:101})});
-  assert.equal(result.checks[0].state,'ready');assert.match(result.checks[0].message,/未发起通话/);
+  const voice = result.checks.find(check => check.id === 'voice_transport');
+  assert.equal(voice.state, 'ready');
+  assert.match(voice.message, /未发起通话/);
   assert.deepEqual(result.faults,[]);
 });
 

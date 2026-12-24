@@ -80,9 +80,13 @@ try {
   $script:mockTask.Actions[0].Arguments='-NoProfile -WindowStyle Hidden -Command "Get-Process" -File "'+$installedScript+'"'
   Assert ((Get-MobileVoiceTunnelStatus $root).state -eq 'binding-error') 'Extra or injected direct PowerShell arguments must be rejected'
   $script:mockTask.Actions[0].Arguments='-NoProfile -WindowStyle Hidden -File "'+$installedScript+'"'
-  $script:mockProcesses += [pscustomobject]@{Name='powershell.exe';ProcessId=503;ParentProcessId=501;CommandLine='powershell.exe -File "C:\repo\tools\harmony\run-voice-tunnel.ps1"'}
+  $script:mockProcesses += [pscustomobject]@{Name='powershell.exe';ProcessId=503;ParentProcessId=501;CommandLine=('powershell.exe -File "'+(Join-Path $root 'tools\harmony\run-voice-tunnel.ps1')+'"')}
   $script:mockProcesses[1].ParentProcessId=503
   Assert ((Get-MobileVoiceTunnelStatus $root).running) 'The managed runner SSH child must remain associated with the supervisor'
+  $managedCommand=$script:mockProcesses[2].CommandLine
+  $script:mockProcesses[2].CommandLine=('powershell.exe -File "'+(Join-Path $root 'foreign\tools\harmony\run-voice-tunnel.ps1')+'"')
+  Assert (-not (Get-MobileVoiceTunnelStatus $root).running) 'A runner from another checkout must not be adopted even under the correct supervisor'
+  $script:mockProcesses[2].CommandLine=$managedCommand
   $script:mockProcesses[2].ParentProcessId=999
   Assert (-not (Get-MobileVoiceTunnelStatus $root).running) 'An unrelated runner must not be adopted'
 

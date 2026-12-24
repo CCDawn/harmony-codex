@@ -59,10 +59,18 @@ Supervisor 用 `tools/windows/managed-child-job.ps1` 在 Windows Job Object 内�
 定向验证：`test/mobileLinkLifecycle.test.ps1`、`test/mobileLinkControl.test.ps1`、`test/mobileVoiceTunnel.test.ps1`，以及 `test/startupScripts.test.js`、`test/desktopSupervisor.test.js`。
 业务状态与保密边界回归位于 `test/mobileLinkDiagnostics.test.js`。
 统一状态的桌面在线标记与详细诊断使用同一次探测；端口记录若没有存活的所属进程则不展示。本机桌面接口未开放时，会话的 HTTP 500/502 同时提示先恢复桌面连接，不能据此归因为公网或官方服务故障。
-显式重启修复由按需 Windows 计划任务 `CodexHarmonyExplicitDesktopRepair` 执行，而非 Codex 子进程直接承担。任务没有自动触发器，使用当前用户交互会话、普通权限和隐藏窗口；关闭 Codex 不会中断执行器。运行记录写入 `logs/startup/desktop-repair-worker.json`，带运行标识的结果写入 `logs/state/desktop-repair-result.json`。桌面上线后最多补两次会话读取验证，不为首次超时重复重启。可用 `Start-MobileLinkRepairTask -ProbeOnly` 只验证独立执行与结果回传，不重启桌面。
+托盘用独立的后台进程执行自动守护和显式修复，无需注册或覆盖 Windows 计划任务。请从当前用户桌面启动托盘。运行记录写入 `logs/startup/desktop-repair-worker.json`，带运行标识的结果写入 `logs/state/desktop-repair-result.json`。桌面上线后最多补两次会话读取验证，不为首次超时重复重启。可用 `Start-MobileLinkRepairTask -ProbeOnly` 只验证独立执行与结果回传，不重启桌面。
 语音任务支持经系统 `conhost.exe --headless` 隐藏启动 Windows PowerShell 的绑定方式，仍校验解释器、参数和脚本归属。转发日志逐行读取，避免长时间运行后成功记录被挤出固定尾部窗口而误报未知；这仍不替代真实通话验证。
 链路期望状态使用原子文件替换，兼容 Windows PowerShell 5.1 和 PowerShell 7。
 隐藏调用的中文状态回归包含在 `test/mobileLinkControl.test.ps1`；心跳新鲜度、进程存活与异常数据回归位于 `test/desktopSupervisorHeartbeat.test.ps1`。
 `test/desktopRecoveryDetached.test.ps1` 验证启动器在长期子服务仍存活时及时返回，并保留失败退出码。
 隔离测试的启停与配对不代表手机真机语音或锁屏验收通过。
 `test/mobileStartupReadiness.test.ps1` 验证桌面恢复分支、会话读取失败、等待状态与公共包装入口的退出码传递。
+
+## 桌面窗口与登录后自动接入
+
+运行 `pwsh -File scripts/windows-launcher/build-tray.ps1` 后打开 `bin/CodexMobileRemoteTray-unified-v1.exe`。窗口分别显示桌面通道与手机前台核验结果。展开“设置与诊断”可以查看会话读取状态、完整诊断及两项恢复设置。启用“断线后自动重连”后，只有另行允许自动重启才会在故障持续时替换 Codex 进程。重启可能中断任务或通话。
+
+如需登录后等待 Codex 启动，请在当前用户的 `shell:startup` 目录中建立指向 `pwsh.exe` 的快捷方式，参数为 `-NoProfile -NonInteractive -WindowStyle Hidden -File "<仓库绝对路径>\tools\windows\mobile-link-login.ps1"`。脚本只在自动重连已开启、链路未手动停止且托盘尚未运行时等待桌面。删除该快捷方式即可取消登录自启。语音隧道仍沿用独立配置。
+
+运行 `pwsh -File test/desktopLinkWindow.test.ps1` 检查窗口状态、按钮行为和系统 DPI 缩放。

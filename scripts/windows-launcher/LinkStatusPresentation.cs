@@ -37,6 +37,7 @@ internal static class LinkStatusPresentation
             case "starting_services": return "正在启动连接服务";
             case "connecting_desktop": return "正在连接 Codex 桌面";
             case "restarting_desktop": return "正在重启 Codex 桌面";
+            case "resuming_sessions": return "正在恢复被中断的会话";
             case "verifying": return "正在验证会话读取";
             case "ready": return "桌面链路已就绪";
             case "partial": return "部分链路需要处理";
@@ -54,6 +55,7 @@ internal static class LinkStatusPresentation
             case "starting_services": return "启动本应用管理的桥接和连接服务。";
             case "connecting_desktop": return "尝试重新连接桌面接口，保留正在运行的 Codex。";
             case "restarting_desktop": return "恢复桌面远程接口，随后重新检查会话。";
+            case "resuming_sessions": return "逐一核对重启前运行的主会话；已完成或手动停止的会话将跳过。";
             case "verifying": return "确认桌面连接、会话列表和个人助手内容能够读取。";
             case "ready": return "桌面连接与会话读取已通过；手机在线和实际通话请查看各项结果。";
             case "partial": return "已恢复部分连接，请查看下方尚未通过的环节。";
@@ -69,8 +71,8 @@ internal static class LinkStatusPresentation
         object allowed;
         if (guardian == null || !guardian.TryGetValue("allowForceRestart", out allowed) || !(allowed is bool))
             return "自动恢复权限尚未读取。";
-        return (bool)allowed ? "允许自动重启 Codex，可能中断任务或通话。"
-            : "自动恢复仅重连和恢复服务，不会自动重启 Codex。";
+        return (bool)allowed ? "重启可能中断正在进行的任务或通话。"
+            : "仅恢复连接和服务，不会自动重启 Codex。";
     }
 
     internal static bool HasRestartPolicy(Dictionary<string, object> guardian)
@@ -80,6 +82,11 @@ internal static class LinkStatusPresentation
     }
 
     internal static bool CoreReady(Dictionary<string, object> snapshot)
+    {
+        return DesktopReady(snapshot) && CheckState(snapshot, "companion") == "ready";
+    }
+
+    internal static bool DesktopReady(Dictionary<string, object> snapshot)
     {
         if (!Flag(snapshot, "bridgeHealthy") || !Flag(snapshot, "desktopLive")) return false;
         object value;
@@ -92,7 +99,71 @@ internal static class LinkStatusPresentation
             var check = item as Dictionary<string, object>;
             if (Text(check, "state") == "ready") passed.Add(Text(check, "id"));
         }
-        return passed.Contains("bridge") && passed.Contains("desktop") && passed.Contains("sessions") && passed.Contains("companion");
+        return passed.Contains("bridge") && passed.Contains("desktop") && passed.Contains("sessions");
+    }
+
+    internal static string CheckState(Dictionary<string, object> snapshot, string id)
+    {
+        object value;
+        var diagnostics = snapshot != null && snapshot.TryGetValue("diagnostics", out value)
+            ? value as Dictionary<string, object> : null;
+        var entries = diagnostics != null && diagnostics.TryGetValue("checks", out value)
+            ? value as System.Collections.IEnumerable : null;
+        if (entries != null) foreach (var entry in entries) {
+            var check = entry as Dictionary<string, object>;
+            if (Text(check, "id") == id) return Text(check, "state");
+        }
+        return "";
+    }
+
+    internal static string CompactIssue(Dictionary<string, object> snapshot)
+    {
+        if (Flag(snapshot, "paused")) return "";
+        if (CheckState(snapshot, "resources") == "error" || CheckState(snapshot, "resources") == "blocked")
+            return "电脑资源不足，请查看诊断信息。";
+        if (!CoreReady(snapshot)) {
+            if (CheckState(snapshot, "bridge") == "error" || !Flag(snapshot, "bridgeHealthy"))
+                return "本地连接服务尚未就绪，请修复连接。";
+            if (CheckState(snapshot, "desktop") != "ready" || !Flag(snapshot, "desktopLive"))
+                return "Codex 远程接口不可用，修复时可能需要重启桌面。";
+            if (CheckState(snapshot, "sessions") == "ready" && CheckState(snapshot, "companion") == "error")
+                return NeedsSecurityVerification(snapshot) ? "个人助手需要安全验证，请在 Codex 桌面处理后重新检查。"
+                    : "个人助手不可用，请查看诊断信息。";
+            return "暂时无法读取会话，请查看诊断信息。";
+        }
+        if (CheckState(snapshot, "public") == "error" || CheckState(snapshot, "public") == "blocked")
+            return "手机公网入口不可用，请查看诊断信息。";
+        return "";
+    }
+
+    internal static bool NeedsSecurityVerification(Dictionary<string, object> snapshot)
+    {
+        object value;
+        var diagnostics = snapshot != null && snapshot.TryGetValue("diagnostics", out value)
+            ? value as Dictionary<string, object> : null;
+        var entries = diagnostics != null && diagnostics.TryGetValue("checks", out value)
+            ? value as System.Collections.IEnumerable : null;
+        if (entries != null) foreach (var entry in entries) {
+            var check = entry as Dictionary<string, object>;
+            if (Text(check, "id") == "companion" && Text(check, "state") == "error"
+                && Text(check, "failureReason") == "security_verification_required") return true;
+        }
+        return false;
+    }
+
+    internal static bool OnlySecurityVerification(Dictionary<string, object> snapshot)
+    {
+        if (!DesktopReady(snapshot) || !NeedsSecurityVerification(snapshot)) return false;
+        object value;
+        var diagnostics = snapshot["diagnostics"] as Dictionary<string, object>;
+        var entries = diagnostics != null && diagnostics.TryGetValue("checks", out value)
+            ? value as System.Collections.IEnumerable : null;
+        if (entries != null) foreach (var entry in entries) {
+            var check = entry as Dictionary<string, object>;
+            var state = Text(check, "state");
+            if (Text(check, "id") != "companion" && (state == "error" || state == "blocked")) return false;
+        }
+        return true;
     }
 
     internal static bool TryTime(Dictionary<string, object> data, string key, out DateTimeOffset value)
@@ -111,7 +182,7 @@ internal static class LinkStatusPresentation
             || !TryTime(data, "updatedAt", out updated) || updated < started || updated > now.AddSeconds(5)) return false;
         var phase = Text(data, "phase");
         if (phase != "checking" && phase != "starting_services" && phase != "connecting_desktop"
-            && phase != "restarting_desktop" && phase != "verifying" && phase != "pending"
+            && phase != "restarting_desktop" && phase != "resuming_sessions" && phase != "verifying" && phase != "pending"
             && phase != "ready" && phase != "partial" && phase != "failed") return false;
         // A caller may join an operation already running, but a previous
         // completed operation must not appear as the result of a new click.

@@ -12,23 +12,18 @@ function Start-MobileLinkRepairTask {
     if ($claim.joined) {
       return [pscustomobject]@{runId=$runId;taskName=$name;resultPath=$resultPath;joined=$true;action=$claim.operation.action}
     }
-    # A worker beyond deadline must exit before its registered task can change.
-    $existing=Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-    if ($existing -and [string]$existing.State -eq 'Running') { throw 'Previous repair worker has not exited' }
     $runner=Join-Path $Repo 'tools\windows\run-mobile-link-repair.ps1'
-    $hostPath=(Get-Command pwsh.exe -ErrorAction Stop).Source
-    $arguments='--headless "'+$hostPath+'" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+$runner+'" -BridgePort '+$BridgePort+' -RunId '+$runId
-    if ($ProbeOnly) { $arguments+=' -ProbeOnly' }
+    $arguments=@('-BridgePort',"$BridgePort",'-RunId',$runId)
+    if ($ProbeOnly) { $arguments+='-ProbeOnly' }
     if ($GuardianRepair) {
       $components=@($GuardianComponents -split ',' | Where-Object { $_ -in @('desktop','sessions','companion') } | Sort-Object -Unique)
       if (-not $components.Count) { throw 'Missing scoped desktop recovery components' }
-      $arguments+=' -GuardianRepair -GuardianComponents '+($components -join ',')
+      $arguments+=@('-GuardianRepair','-GuardianComponents',($components -join ','))
     }
-    $action=New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR 'System32\conhost.exe') -Argument $arguments -WorkingDirectory $Repo
-    $principal=New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
-    $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-    Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings -Force | Out-Null
-    Start-ScheduledTask -TaskName $name
+    $logs=Join-Path $Repo 'logs\startup'
+    New-Item -ItemType Directory -Force -Path $logs | Out-Null
+    $child=Start-MobileLinkDetached -HostPath (Get-Command pwsh.exe -ErrorAction Stop).Source -ScriptPath $runner -Arguments $arguments -LogPath (Join-Path $logs ('repair-worker-'+$runId+'.log')) -WorkingDirectory $Repo
+    $child.Dispose()
     return [pscustomobject]@{runId=$runId;taskName=$name;resultPath=$resultPath;joined=$false;action='Repair'}
   } catch {
     if ($claim -and -not $claim.joined) {

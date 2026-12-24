@@ -9,18 +9,11 @@ foreach($name in @('Test-GuardianRepairAllowed','Start-Link')) {
   $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
   . ([scriptblock]::Create($fn.Extent.Text))
 }
-$checks=0;$script:launches=0;$script:environmentWrites=0;$script:stopAt='probe'
-$GuardianRepair=$true;$RestartDesktop=$true;$Action='Repair';$BridgePort=12345
+$checks=0;$script:launches=0;$script:environmentWrites=0;$script:stopAt='before-repair'
+$GuardianComponents='desktop';$GuardianRepair=$true;$RestartDesktop=$true;$Action='Repair';$BridgePort=12345
 function Assert([bool]$Condition,[string]$Message){if(-not $Condition){throw $Message};$script:checks++}
 function Write-LinkEvent {param($Event)}
-function Get-NetTCPConnection {param($State,$LocalPort,$ErrorAction) [pscustomobject]@{OwningProcess=424242}}
-function Get-CimInstance {param($ClassName) @()}
-function Get-MobileLinkOwnedProcesses {param($Repo,$Processes) [pscustomobject]@{ProcessId=424242}}
-function Get-LinkApi {
-  param($Path)
-  if($script:stopAt -eq 'probe'){Set-MobileLinkDesiredState -Repo $repo -State stopped}
-  [pscustomobject]@{ok=$true;runtime=[pscustomobject]@{mode='desktop'}}
-}
+function Invoke-DesktopRepair { $script:launches++;throw 'Recovery must not run after manual stop' }
 function Set-LinkEnvironment {
   $script:environmentWrites++
   if($script:stopAt -eq 'environment'){Set-MobileLinkDesiredState -Repo $repo -State stopped}
@@ -29,14 +22,15 @@ function Start-MobileLinkDetached { $script:launches++;throw 'Recovery must not 
 try {
   New-Item -ItemType Directory -Force (Join-Path $repo 'logs\state')|Out-Null
   @{version=1;enabled=$true;allowForceRestart=$true}|ConvertTo-Json|Set-Content (Join-Path $repo 'logs\state\mobile-link-guardian-config.json') -Encoding utf8
-  foreach($boundary in @('probe','environment')){
+  foreach($boundary in @('before-repair','environment')){
     Set-MobileLinkDesiredState -Repo $repo -State running
     $script:stopAt=$boundary
+    if($boundary -eq 'before-repair'){Set-MobileLinkDesiredState -Repo $repo -State stopped}
     Start-Link
     Assert (Test-MobileLinkPaused $repo) ('Guardian overwrote Stop during '+$boundary)
     Assert ($script:launches -eq 0) ('Guardian launched recovery after Stop during '+$boundary)
   }
-  Assert ($script:environmentWrites -eq 1) 'Ownership-probe cancellation must stop before environment preparation'
+  Assert ($script:environmentWrites -eq 1) 'Pre-existing cancellation must stop before environment preparation'
   Write-Output ('PASS: '+$checks+' guardian Start-Link manual-stop race checks')
 }finally{
   $resolved=[IO.Path]::GetFullPath($repo)
